@@ -338,8 +338,13 @@ make check      # clippy + rustfmt + tsc type-check
 make snapshot   # fetch once, print a table, write ui/dev-snapshot.json
 make dump       # write the cached PR views to ui/dev-data.json, fetching nothing
 make preview    # serve ui/ in a browser against both (no Tauri needed)
+make web        # fetch snapshot and package static web assets into _site/
 ```
 
 To start the app at login, `make install` adds
 `~/Library/LaunchAgents/ai.storyteller.craft-status.plist`. Don't run a separate Craft
 PR Review alongside it: both would write to the same PR cache and spend the same quota.
+
+## Web version and GitHub Actions
+
+A GitHub Actions workflow (`.github/workflows/publish-web.yml`) runs on push to `main`, every 15 minutes on a schedule, and via `workflow_dispatch`. It compiles the TypeScript UI, runs Rust and UI tests, fetches fresh repo status via `craft-fetch`, and publishes the static web app to GitHub Pages and as a workflow artifact.
