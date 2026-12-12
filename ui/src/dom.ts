@@ -36,8 +36,9 @@ function setProp(n: HTMLElement, k: string, v: unknown): void {
     return;
   }
   // HTML normalizes attribute names, so never turn an event prop into an attribute.
-  if (k.toLowerCase().startsWith('on')) {
-    if (typeof v === 'function') n.addEventListener(k.slice(2), v as EventListener);
+  const htmlKey = k.toLowerCase();
+  if (htmlKey.startsWith('on')) {
+    if (typeof v === 'function') n.addEventListener(htmlKey.slice(2), v as EventListener);
     return;
   }
   if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {

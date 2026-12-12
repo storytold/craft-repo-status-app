@@ -15,6 +15,9 @@ test('event props only attach function listeners, never inline attributes', () =
     assert.equal(button.getAttribute('onfocus'), null);
     assert.equal(button.getAttribute('onblur'), null);
     assert.equal(button.title, 'Keep me');
+    el('button', { onClick: () => { clicks++; } }).click();
+    el('button', { ONCLICK: () => { clicks++; } }).click();
+    assert.equal(clicks, 3);
   } finally {
     if (document) Object.defineProperty(globalThis, 'document', document);
     else Reflect.deleteProperty(globalThis, 'document');
