@@ -59,6 +59,7 @@ preview: snapshot dump ui ## open the UI in a browser against the dev data
 web: snapshot ui ## package static web assets into _site/
 	mkdir -p _site
 	cp ui/index.html ui/style.css ui/dev-snapshot.json _site/
+	rm -rf _site/build
 	cp -R ui/build _site/build
 
 icons:          ## regenerate icons from the SVG sources
