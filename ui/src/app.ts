@@ -3,11 +3,11 @@
 // the Tauri API, or a browser stand-in, and calls `start`.
 
 import {
-  ALL_TIME, COLUMNS, RECENT, WINDOWS, MANUAL, windowById, value, orderedEntries, nextSort, dropIndex,
+  downloadRows, ALL_TIME, COLUMNS, RECENT, WINDOWS, MANUAL, windowById, value, orderedEntries, nextSort, dropIndex,
   freshness, ago, formatRate, formatRatio, totals, tokenStatus, isRefreshing, isThirdParty,
   REPO_KINDS, isRepoHidden, toggleKind, manualOrder, reorderVisible,
 } from './model.ts';
-import type { Column, Meta, RepoEntry, Snapshot, Sort } from './model.ts';
+import type { BuildMode, DownloadRow, Column, Meta, RepoEntry, Snapshot, Sort } from './model.ts';
 import { startPrs } from './pr-app.ts';
 import type { Route } from './pr-app.ts';
 import { $, DAY, classes, el, headingLabel, load, localTime, save } from './dom.ts';
@@ -23,6 +23,7 @@ interface State {
   snap: Snapshot | null;
   meta: Meta;
   view: View;
+  buildMode: BuildMode;
   sort: Sort;
   order: string[];
   window: string;
@@ -58,6 +59,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     snap: null,
     meta: {},
     view: prRoute ? 'prs' : asView(new URLSearchParams(location.search).get('view') ?? load<string>('view', 'repos')),
+    buildMode: load<BuildMode>('buildMode', 'all'),
     sort: load<Sort>('sort', { key: 'urgency', dir: 'desc' }),
     order: load<string[]>('order', []),
     window: windowById(load('window', '')).id,
@@ -84,7 +86,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     isThirdParty(repo) ? el('span', { class: 'third-party', title: `Third-party app (${repo.split('/')[0]})` }, '3P') : null;
 
   /** Cell content for a column. */
-  function cell(entry: RepoEntry, col: Column): Node {
+  function cell(entry: DownloadRow, col: Column): Node {
     const v = value(entry, col.key, state.window);
     const s = entry.stats;
     if (col.key === 'name') {
@@ -144,12 +146,13 @@ export function start(api: Api, prRoute?: Route): () => void {
         if (v === null) return el('span', { class: 'muted' }, '—');
         return el('span', {
           class: v ? '' : 'zero',
-          title: `${num(s.latest_build_downloads)} downloads of ${s.latest_build}, out ${ago(s.latest_build_at, Date.parse(String(entry.fetched_at)))} when counted`,
+          title: `${num(entry.build?.downloads ?? s.latest_build_downloads)} downloads of ${entry.build?.tag ?? s.latest_build}, out ${ago(entry.build ? entry.build.published_at : s.latest_build_at, Date.parse(String(entry.fetched_at)))} when counted`,
         }, formatRate(Number(v)));
       case 'latest_build':
         if (!v) return el('span', { class: 'muted' }, '—');
         return el('span', {}, link(String(v), gh(entry.repo, `/releases/tag/${encodeURIComponent(v)}`)),
-          s.latest_build_prerelease ? el('span', { class: 'pre' }, 'PRE') : null);
+          entry.build ? el('span', { class: 'build-channel', 'data-channel': entry.build.channel },
+            { stable: 'Stable', nightly: 'Nightly', prerelease: 'Pre' }[entry.build.channel]) : null);
     }
     if (col.kind === 'date') {
       if (!v) return el('span', { class: 'muted' }, '—');
@@ -235,7 +238,9 @@ export function start(api: Api, prRoute?: Route): () => void {
   function renderTable(snap: Snapshot): void {
     renderHead();
     const shown = shownRepos(snap);
-    const rows = orderedEntries(shown, state.sort, state.order, state.window);
+    const builds = shown.flatMap(e => downloadRows(e, state.buildMode));
+    const repos = [...new Map(builds.map(e => [e.repo, e])).values()];
+    const rows = orderedEntries(builds, state.sort, state.order, state.window);
     const now = Date.now();
     $('tbody').replaceChildren(...rows.map((e) => {
       const stale = !e.fetched_at || now - Date.parse(e.fetched_at) > snap.stale_after_secs * 1000;
@@ -252,14 +257,16 @@ export function start(api: Api, prRoute?: Route): () => void {
       }, COLUMNS.map((c, i) => el('td', { class: groupStart(i) }, cell(e, c))));
     }));
     if (!rows.length) {
-      const why = snap.repos.length ? 'Every repo is hidden by the toggles beside the tabs.' : 'No repositories configured — Edit config.';
+      const why = shown.length ? 'No builds match the selected channel.' : snap.repos.length ? 'Every repo is hidden by the toggles beside the tabs.' : 'No repositories configured — Edit config.';
       $('tbody').replaceChildren(el('tr', {}, el('td', { colspan: COLUMNS.length, class: 'empty' }, why)));
     }
-    const t = totals(shown, state.window);
+    const t = totals(repos, state.window);
+    t.latest_build_downloads = builds.reduce((sum, row) => sum + Number(value(row, 'latest_build_downloads') ?? 0), 0);
+    $('repo-count').textContent = String(repos.length);
     const noTotal = (c: Column): boolean => (c.kind !== 'num' && c.kind !== 'ratio') || (c.allTimeOnly === true && state.window !== ALL_TIME);
     const total = (c: Column): string => (noTotal(c) ? '' : c.kind === 'ratio' ? formatRatio(t[c.key] ?? 0) : num(Math.round(t[c.key] ?? 0)));
     $('tfoot').replaceChildren(el('tr', {}, COLUMNS.map((c, i) =>
-      el('td', { class: groupStart(i) }, i === 0 ? `${shown.length} repos` : total(c)))));
+      el('td', { class: groupStart(i) }, i === 0 ? `${repos.length} repos` : total(c)))));
   }
 
   // ───────────────────────────── row dragging ─────────────────────────────
@@ -294,10 +301,11 @@ export function start(api: Api, prRoute?: Route): () => void {
     else if (e.clientY > box.bottom - 40) main.scrollTop += 12;
 
     const tbody = $('tbody');
-    const others = [...tbody.children].filter((r) => r !== drag!.row);
+    const group = [...tbody.querySelectorAll('tr')].filter(r => r.dataset.repo === drag!.row.dataset.repo);
+    const others = [...tbody.querySelectorAll('tr')].filter(r => r.dataset.repo !== drag!.row.dataset.repo);
     const mids = others.map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
     const next = others[dropIndex(mids, e.clientY)] ?? null;
-    if (drag.row.nextSibling !== next) tbody.insertBefore(drag.row, next);
+    for (const row of group) tbody.insertBefore(row, next);
   }
 
   /** Ends a press; true if it had become a drag. */
@@ -316,7 +324,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     // The click that follows this pointerup must not open the repo's page.
     justDragged = true;
     setTimeout(() => { justDragged = false; });
-    const dragged = [...$('tbody').children].map((r) => (r as HTMLElement).dataset.repo ?? '');
+    const dragged = [...new Set([...$('tbody').querySelectorAll('tr')].map(r => r.dataset.repo!))];
     state.order = reorderVisible(manualOrder(state.snap?.repos ?? [], state.order).map((r) => r.repo), dragged);
     state.sort = { key: MANUAL };
     save('order', state.order);
@@ -367,7 +375,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     $('token').textContent = token.text;
     $('token').title = token.title;
     $('token').classList.toggle('bad', token.bad);
-    $('repo-count').textContent = String(shownRepos(snap).length);
+    if (state.view === 'prs') $('repo-count').textContent = String(shownRepos(snap).filter(e => downloadRows(e, state.buildMode).length).length);
   }
 
   function render(): void {
@@ -386,7 +394,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     $('repos-view').hidden = state.view !== 'repos';
     $('prs-view').hidden = !onPrs;
     for (const id of ['pr-nav', 'crumbs', 'pr-pill', 'pr-foot']) $(id).hidden = !onPrs;
-    for (const id of ['fresh-pill', 'refreshed', 'status-foot']) $(id).hidden = onPrs;
+    for (const id of ['fresh-pill', 'refreshed', 'status-foot', 'build-filter']) $(id).hidden = onPrs;
     prs.setActive(onPrs);
   }
 
@@ -414,6 +422,15 @@ export function start(api: Api, prRoute?: Route): () => void {
 
   const prs = startPrs(api, prRoute);
   prs.setHiddenKinds(state.hiddenKinds);
+
+  const buildPicker = $<HTMLSelectElement>('build-mode');
+  buildPicker.value = state.buildMode;
+  if (!buildPicker.value) buildPicker.value = state.buildMode = 'all';
+  buildPicker.addEventListener('change', () => {
+    state.buildMode = buildPicker.value as BuildMode;
+    save('buildMode', state.buildMode);
+    render();
+  });
 
   const kindToggles = REPO_KINDS.map((k) => el('button', {
     class: 'kind',

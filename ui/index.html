@@ -55,6 +55,14 @@
     <main id="prs-view" hidden></main>
 
     <footer data-tauri-drag-region>
+      <label id="build-filter">Builds
+        <select id="build-mode">
+          <option value="all">All</option>
+          <option value="stable">Stable</option>
+          <option value="nightly">Nightlies</option>
+          <option value="latest">Latest per app</option>
+        </select>
+      </label>
       <span class="foot-group" id="status-foot" data-tauri-drag-region>
         <span id="next" data-tauri-drag-region></span>
         <span id="budget" data-tauri-drag-region></span>

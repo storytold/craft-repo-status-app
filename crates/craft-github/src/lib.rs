@@ -25,7 +25,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use craft_core::{
     rank_issues, summarize_releases, Activity, Asset, BuildLag, IssueInput, LagBasis, LedgerPr,
-    PrLedger, Release, RepoStats, SharedCache, ALL_TIME, SINCE_RELEASE, WINDOWS,
+    PrLedger, Release, ReleaseSummary, RepoStats, SharedCache, ALL_TIME, SINCE_RELEASE, WINDOWS,
 };
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, ACCEPT, AUTHORIZATION, USER_AGENT};
@@ -268,12 +268,13 @@ impl GitHub {
             .split_once('/')
             .ok_or_else(|| Error::GraphQl(format!("bad repo {repo:?}")))?;
         let releases = self.releases(owner, name)?;
-        let release_at = summarize_releases(&releases).latest_at;
+        let summary = summarize_releases(&releases);
+        let release_at = summary.latest_at;
         let main = self.graphql(
             &main_query(now, release_at),
             json!({ "owner": owner, "name": name }),
         )?;
-        let since_build = self.since_build(owner, name, &main, &releases)?;
+        let since_build = self.since_build(owner, name, &main, &summary)?;
         let since = activity_start(now, release_at);
         let mut fresh = raw.clone();
         let (from, full) = fresh.fetch_from(since, now);
@@ -309,7 +310,7 @@ impl GitHub {
         }
         let stats = build_stats(
             &main,
-            &releases,
+            summary,
             since_build,
             &contributors,
             &authors,
@@ -486,13 +487,15 @@ impl GitHub {
         owner: &str,
         name: &str,
         main: &Value,
-        releases: &[Release],
+        rel: &ReleaseSummary,
     ) -> Result<Option<BuildLag>> {
-        let rel = summarize_releases(releases);
         let branch = main["repository"]["defaultBranchRef"]["name"].as_str();
-        let (Some(tag), Some(sha), Some(at), Some(branch)) =
-            (rel.latest_tag, rel.latest_sha, rel.latest_commit_at, branch)
-        else {
+        let (Some(tag), Some(sha), Some(at), Some(branch)) = (
+            rel.latest_tag.as_ref(),
+            rel.latest_sha.as_deref(),
+            rel.latest_commit_at,
+            branch,
+        ) else {
             return Ok(None);
         };
         let v = self.graphql(
@@ -503,7 +506,7 @@ impl GitHub {
                 "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             }),
         )?;
-        Ok(parse_since_build(&v, &sha))
+        Ok(parse_since_build(&v, sha))
     }
 
     fn releases(&self, owner: &str, name: &str) -> Result<Vec<Release>> {
@@ -947,7 +950,7 @@ pub fn main_query(now: DateTime<Utc>, release_at: Option<DateTime<Utc>>) -> Stri
 /// Pure: turn the GraphQL payloads into the model (unit-tested below).
 pub fn build_stats(
     main: &Value,
-    releases: &[Release],
+    rel: ReleaseSummary,
     since_build: Option<BuildLag>,
     contributors: &[String],
     authors: &[CommitAuthor],
@@ -956,7 +959,6 @@ pub fn build_stats(
 ) -> RepoStats {
     let r = &main["repository"];
     let head = &r["defaultBranchRef"]["target"];
-    let rel = summarize_releases(releases);
     let mut issues = parse_issues(&r["recentOpen"]);
     issues.extend(parse_issues(&r["hotOpen"]));
     let (urgent, urgency, critical) =
@@ -977,6 +979,7 @@ pub fn build_stats(
             since_build.as_ref().map(|l| l.commits),
             now,
         ),
+        channel_builds: Some(rel.channel_builds),
         latest_build: rel.latest_tag,
         latest_build_at: rel.latest_at,
         latest_build_prerelease: rel.latest_prerelease,
@@ -1210,7 +1213,7 @@ mod tests {
         assert_eq!(people[1], "old@z");
         let s = build_stats(
             &main,
-            &rel,
+            summarize_releases(&rel),
             Some(lag.clone()),
             &people,
             &authors,
@@ -1255,7 +1258,15 @@ mod tests {
                 people: 3,
             }
         );
-        let no_lag = build_stats(&main, &rel, None, &people, &authors, &events, now);
+        let no_lag = build_stats(
+            &main,
+            summarize_releases(&rel),
+            None,
+            &people,
+            &authors,
+            &events,
+            now,
+        );
         assert_eq!(no_lag.recent[SINCE_RELEASE].commits, 99);
         assert_eq!(s.icon_oid.as_deref(), Some("i1"));
         assert_eq!(s.latest_build.as_deref(), Some("v1.0.0"));
@@ -1412,7 +1423,7 @@ mod tests {
     fn empty_repository_is_all_zero() {
         let mut s = build_stats(
             &json!({"repository": {"defaultBranchRef": null}}),
-            &[],
+            summarize_releases(&[]),
             None,
             &[],
             &[],
@@ -1421,6 +1432,7 @@ mod tests {
         );
         assert_eq!(s.recent.len(), WINDOWS.len() + 1);
         assert!(s.recent.values().all(|a| *a == Activity::default()));
+        assert_eq!(s.channel_builds.take(), Some(vec![]));
         s.recent.clear();
         assert_eq!(s, RepoStats::default());
     }
