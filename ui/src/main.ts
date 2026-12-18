@@ -31,9 +31,10 @@ const api: Api = TAURI
   : {
       async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
         const answer = (v: unknown): T => v as T;
-        if (cmd === 'get_snapshot') return (await fetch('dev-snapshot.json')).json() as Promise<T>;
+        if (cmd === 'get_snapshot') return (await fetch('dev-snapshot.json', { cache: 'no-cache' })).json() as Promise<T>;
         if (cmd === 'get_meta') return answer({ opacity: 0.96, always_on_top: false, shortcut: 'CmdOrCtrl+Shift+G', high_quality: 75 });
         if (cmd === 'open_url') window.open(String(args?.url), '_blank');
+        if (cmd === 'refresh_now') window.location.reload();
         if (!['get_pr_overview', 'get_pr_queue', 'get_pr_repo', 'get_pr'].includes(cmd)) return answer(null);
         const d = await devData();
         if (cmd === 'get_pr_overview') {
