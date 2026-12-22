@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{category_of, RepoCategory};
+use crate::releases::PublishedBuild;
 use crate::BuildLag;
 
 pub type Time = DateTime<Utc>;
@@ -65,6 +66,9 @@ pub struct RepoStats {
     /// Activity per window, keyed by the ids in [`WINDOWS`] plus [`ALL_TIME`]
     /// and, when there is a build, [`SINCE_RELEASE`].
     pub recent: BTreeMap<String, Activity>,
+    /// Latest stable and nightly, plus the newest overall build if it is another prerelease.
+    /// Absent in older caches; an empty list means the fetch found no builds.
+    pub channel_builds: Option<Vec<PublishedBuild>>,
     /// Newest published (non-draft) release.
     pub latest_build: Option<String>,
     pub latest_build_at: Option<Time>,
@@ -145,12 +149,13 @@ impl RepoEntry {
     pub fn is_hole(&self) -> bool {
         self.fetched_at.is_none()
             || self.stats.as_ref().is_some_and(|s| {
-                !WINDOWS
-                    .iter()
-                    .map(|(id, _)| *id)
-                    .chain([ALL_TIME])
-                    .chain(s.latest_build_at.map(|_| SINCE_RELEASE))
-                    .all(|id| s.recent.contains_key(id))
+                (s.latest_build.is_some() && s.channel_builds.is_none())
+                    || !WINDOWS
+                        .iter()
+                        .map(|(id, _)| *id)
+                        .chain([ALL_TIME])
+                        .chain(s.latest_build_at.map(|_| SINCE_RELEASE))
+                        .all(|id| s.recent.contains_key(id))
             })
     }
 

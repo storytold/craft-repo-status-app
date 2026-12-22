@@ -56,7 +56,7 @@ sort by a column again.
 | Open | open PRs · open issues · oldest open PR |
 | Latest | last commit to `main` · newest issue · newest PR |
 | Activity (dropdown) | commits to `main` · PRs opened · PRs merged · issues opened · people committing to `main` · **Total DLs** (downloads across all releases; only under All time) |
-| Downloads | the latest release's tag · its publish date · its download rate and downloads |
+| Downloads | the displayed build’s tag and channel · its publish date · its download rate and downloads |
 | Pipeline | **Unreleased** (commits on `main` since the latest release) · **PR Backlog** (open PRs per unreleased commit) |
 
 - **Activity** covers the window picked in that group's header: the last
@@ -69,8 +69,15 @@ sort by a column again.
   differs per row (hover a number for the release and its date). Its commits
   are the **Unreleased** count; PRs, merges, issues and people count from the
   release's publish date. Repos with no release show `—`.
-- **Builds** are GitHub releases. Drafts are ignored. Prereleases count, and
-  they carry a `PRE` tag.
+- The **Builds** picker in the Downloads footer remembers your selection. **All**
+  shows the latest stable and nightly for each repo that publishes them.
+  **Stable** and **Nightlies** show just that channel. **Latest per app** shows
+  the newest published build regardless of channel. A nightly has a `nightly`
+  tag component. Other GitHub prereleases appear as **Pre** in All and Latest
+  when they are the newest build. Drafts are excluded.
+- **Build DLs** and **Build DL Rate** belong to the tag on that row. The footer
+  sums visible build downloads and counts each visible repo once for activity,
+  pipeline metrics, and all-time downloads.
 - **Unreleased** counts the commits that have landed on `main` since the latest
   build, by comparing its tag with `main`. When the tag's commit isn't on
   `main` (say, a release branch with a version bump), it counts the commits

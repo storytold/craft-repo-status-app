@@ -492,3 +492,32 @@ test('the config can turn the Downloads headings vertical, live, and it leaves t
   h.emit('craft:meta', { table_headings: { downloads: 'horizontal', prs: 'vertical' } });
   assert.equal(th('Build').classList.contains('vertical'), false);
 });
+
+test('the footer filters builds, preserving per-build downloads and counting each repo once', async () => {
+  const stable = { tag: 'v1', channel: 'stable' as const, published_at: '2026-10-01T00:00:00Z', downloads: 9000 };
+  const nightly = { tag: 'v2-nightly.1', channel: 'nightly' as const, published_at: NOW, downloads: 1000 };
+  const h = await setup({ snap: snapshot([
+    repo('both', { channel_builds: [stable, nightly], latest_build: nightly.tag, open_prs: 5, downloads_total: 40000 }),
+    repo('stable', { channel_builds: [stable], latest_build: stable.tag, open_prs: 2, downloads_total: 12000 }),
+  ]), storage: { window: 'all' } });
+  const picker = h.doc.querySelector<HTMLSelectElement>('footer #build-mode')!;
+  const pick = (mode: string) => { picker.value = mode; picker.dispatchEvent(new h.win.Event('change') as unknown as Event); };
+  const total = (key: string) => h.doc.querySelector<HTMLTableRowElement>('tfoot tr')!.cells[COLUMNS.findIndex(c => c.key === key)]!.textContent;
+  assert.deepEqual(h.rows(), ['both', 'both', 'stable']);
+  assert.equal(total('latest_build_downloads'), '19,000');
+  assert.equal(total('downloads_total'), '52,000');
+  assert.equal(total('open_prs'), '7');
+  header(h, 'Build DLs').click();
+  assert.deepEqual(h.rows(), ['both', 'stable', 'both']);
+  pick('stable');
+  assert.deepEqual(h.rows(), ['both', 'stable']);
+  assert.equal(total('latest_build_downloads'), '18,000');
+  pick('nightly');
+  assert.deepEqual(h.rows(), ['both']);
+  assert.equal(h.doc.querySelector('#repo-count')!.textContent, '1');
+  assert.equal(total('latest_build_downloads'), '1,000');
+  pick('latest');
+  assert.deepEqual(h.rows(), ['stable', 'both']);
+  assert.equal(stored(h, 'buildMode'), 'latest');
+  assert.equal(total('latest_build_downloads'), '10,000');
+});
