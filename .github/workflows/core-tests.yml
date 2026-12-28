@@ -25,3 +25,5 @@ jobs:
       tools: ""
       free-disk-space: false
       timeout-minutes: 30
+      # Block Harden-Runner egress to the shared list (craft-common-actions#611)
+      egress-policy: block
