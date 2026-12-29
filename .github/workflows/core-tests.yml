@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   core-tests:
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@5b4eeb23235b9457c926c91d1228a32f7492eb2c
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@fe4810d8e74961e09a50bc9af3f962cdb8502035
     with:
       command: cargo test -p craft-core --locked
       craft-fonts-ref: ""
