@@ -7,7 +7,7 @@ import {
   freshness, ago, formatRate, formatRatio, totals, tokenStatus, isRefreshing, isThirdParty,
   REPO_KINDS, isRepoHidden, toggleKind, manualOrder, reorderVisible,
 } from './model.ts';
-import type { BuildMode, DownloadRow, Column, Meta, RepoEntry, Snapshot, Sort } from './model.ts';
+import type { BuildLag, BuildMode, Column, DownloadRow, Meta, RepoEntry, RepoStats, Snapshot, Sort, Value } from './model.ts';
 import { startPrs } from './pr-app.ts';
 import type { Route } from './pr-app.ts';
 import { $, DAY, classes, el, headingLabel, load, localTime, save } from './dom.ts';
@@ -37,6 +37,121 @@ const clock = (t: number): string => new Date(t).toLocaleTimeString(undefined, {
 const num = (n: number | string | null | undefined): string => Number(n ?? 0).toLocaleString('en-US');
 const gh = (repo: string, path = ''): string => `https://github.com/${repo}${path}`;
 const shortName = (repo: string): string => repo.split('/').pop() ?? repo;
+
+function groupStart(i: number): string {
+  return i > 0 && COLUMNS[i - 1]!.group !== COLUMNS[i]!.group ? 'group-start' : '';
+}
+
+function repoTooltip(entry: RepoEntry): string {
+  if (entry.error) return `Last attempt failed: ${entry.error}`;
+  if (entry.inaccessible) return 'Not accessible (private, or not found)';
+  if (entry.fetched_at) return `Fetched ${localTime(entry.fetched_at)}`;
+  return 'Not fetched yet';
+}
+
+function commitsSinceBuildTip(lag: BuildLag, latestBuild: string | null, v: Value): string {
+  const short = (sha: string | null) => sha?.slice(0, 7);
+  if (lag.basis === 'exact') {
+    return `${num(v)} commits on main since ${latestBuild} (${short(lag.from_sha)})`;
+  }
+  if (lag.basis === 'branched') {
+    return `${latestBuild}’s commit isn’t on main: ~${num(v)} commits on main since the two split`;
+  }
+  const fromShaText = lag.from_sha ? `, counted from ${short(lag.from_sha)}` : '';
+  return `${latestBuild}’s commit shares no history with main: ~${num(v)} commits on main are newer than it${fromShaText}`;
+}
+
+function urgencyCell(v: Value): HTMLElement {
+  const a = Math.min(1, Number(v) / 350) * 0.45;
+  return el('span', { class: 'urgency', style: `background: rgb(var(--hot-rgb) / ${a.toFixed(2)})` }, String(Math.round(Number(v))));
+}
+
+function downloadsTotalCell(v: Value): Node {
+  if (v === null) return el('span', { class: 'muted', title: 'Only known for All time: choose it in the dropdown above' }, '—');
+  return document.createTextNode(num(v));
+}
+
+function recentCell(s: RepoStats, v: Value, window: string): HTMLElement {
+  if (v === null) {
+    const why = window === 'release' && !s.latest_build ? 'No release yet' : 'Not fetched yet for this window';
+    return el('span', { class: 'muted', title: why }, '—');
+  }
+  const title = window === 'release' && s.latest_build
+    ? `Since ${s.latest_build}, published ${localTime(s.latest_build_at)} (${ago(s.latest_build_at)} ago)`
+    : null;
+  return el('span', { class: v ? 'active' : 'zero', title }, num(v));
+}
+
+function prBacklogCell(s: RepoStats, v: Value): HTMLElement {
+  if (v === null) return el('span', { class: 'muted' }, '—');
+  return el('span', {
+    class: v ? '' : 'zero',
+    title: `${num(s.open_prs)} open PRs, ${num(s.since_build?.commits ?? 0)} unreleased commits`,
+  }, formatRatio(Number(v)));
+}
+
+function latestBuildRateCell(entry: DownloadRow, s: RepoStats, v: Value): HTMLElement {
+  if (v === null) return el('span', { class: 'muted' }, '—');
+  return el('span', {
+    class: v ? '' : 'zero',
+    title: `${num(entry.build?.downloads ?? s.latest_build_downloads)} downloads of ${entry.build?.tag ?? s.latest_build}, out ${ago(entry.build ? entry.build.published_at : s.latest_build_at, Date.parse(String(entry.fetched_at)))} when counted`,
+  }, formatRate(Number(v)));
+}
+
+function dateCell(col: Column, v: Value): HTMLElement {
+  if (!v) return el('span', { class: 'muted' }, '—');
+  const old = col.key === 'oldest_open_pr_at' && Date.now() - Date.parse(String(v)) > 14 * DAY;
+  return el('span', { title: localTime(String(v)), class: old ? 'old' : '' }, ago(String(v)));
+}
+
+function footCellText(c: Column, i: number, repoCount: number, t: Record<string, number>, window: string): string {
+  if (i === 0) return `${repoCount} repos`;
+  if (c.allTimeOnly === true && window !== ALL_TIME) return '';
+  if (c.kind === 'ratio') return formatRatio(t[c.key] ?? 0);
+  if (c.kind === 'num') return num(Math.round(t[c.key] ?? 0));
+  return '';
+}
+
+function failedSummary(failing: RepoEntry[]): string | null {
+  if (!failing.length) return null;
+  const noun = failing.length > 1 ? 'repos' : 'repo';
+  const failures = failing.map((r) => `${shortName(r.repo)} (${r.error})`).join('; ');
+  return `${failing.length} ${noun} failed last poll: ${failures}`;
+}
+
+function nextFetchText(snap: Snapshot): string {
+  if (snap.refreshing) return 'Fetching from GitHub…';
+  if (snap.next_refresh_at) {
+    const mins = Math.round(snap.poll_secs / 60);
+    return `Next fetch ${clock(Date.parse(snap.next_refresh_at))} · each repo every ${mins} min`;
+  }
+  return '';
+}
+
+function updateFreshPill(snap: Snapshot, stale: boolean): void {
+  const pill = $('fresh-pill');
+  if (snap.refreshing) {
+    pill.className = 'pill refreshing';
+    pill.textContent = 'REFRESHING';
+  } else if (stale) {
+    pill.className = 'pill stale';
+    pill.textContent = 'STALE';
+  } else {
+    pill.className = 'pill fresh';
+    pill.textContent = 'FRESH';
+  }
+}
+
+function formatRefreshedText(oldest: number | null, last: number | null): string {
+  if (oldest === null) {
+    return last ? `Partial data · last full refresh ${clock(last)}` : 'No data yet';
+  }
+  let text = `Data as of ${clock(oldest)} (${ago(new Date(oldest).toISOString())} ago)`;
+  if (last && Math.abs(last - oldest) > 60e3) {
+    text += ` · last full refresh ${clock(last)}`;
+  }
+  return text;
+}
 
 /** The toolbar's refresh arrow, as an element (SVG needs its namespace). */
 function refreshIcon(): SVGSVGElement {
@@ -85,81 +200,63 @@ export function start(api: Api, prRoute?: Route): () => void {
   const thirdPartyTag = (repo: string): HTMLElement | null =>
     isThirdParty(repo) ? el('span', { class: 'third-party', title: `Third-party app (${repo.split('/')[0]})` }, '3P') : null;
 
-  /** Cell content for a column. */
-  function cell(entry: DownloadRow, col: Column): Node {
-    const v = value(entry, col.key, state.window);
-    const s = entry.stats;
-    if (col.key === 'name') {
-      const tip = entry.error
-        ? `Last attempt failed: ${entry.error}`
-        : entry.inaccessible ? 'Not accessible (private, or not found)'
-        : entry.fetched_at ? `Fetched ${localTime(entry.fetched_at)}` : 'Not fetched yet';
-      return el('span', { class: 'repo', title: tip }, el('span', { class: 'dot' }), appIcon(entry), link(String(v), gh(entry.repo)), thirdPartyTag(entry.repo));
-    }
-    if (col.key === 'fetched') {
-      const age = v ? el('span', { title: `Fetched ${localTime(String(v))}` }, ago(String(v))) : el('span', { class: 'muted', title: 'Not fetched yet' }, '—');
-      return el('span', { class: 'fetched' }, age, rowRefresh(entry));
-    }
-    if (col.key === 'category') return v ? el('span', { class: 'category' }, String(v)) : el('span', { class: 'muted' }, '—');
-    if (!s) return entry.inaccessible ? document.createTextNode('') : el('span', { class: 'muted' }, '—');
+  const nameCell = (entry: RepoEntry, v: Value): HTMLElement =>
+    el('span', { class: 'repo', title: repoTooltip(entry) }, el('span', { class: 'dot' }), appIcon(entry), link(String(v), gh(entry.repo)), thirdPartyTag(entry.repo));
+
+  const fetchedCell = (entry: RepoEntry, v: Value): HTMLElement => {
+    const age = v ? el('span', { title: `Fetched ${localTime(String(v))}` }, ago(String(v))) : el('span', { class: 'muted', title: 'Not fetched yet' }, '—');
+    return el('span', { class: 'fetched' }, age, rowRefresh(entry));
+  };
+
+  const commitsSinceBuildCell = (entry: RepoEntry, s: RepoStats, v: Value): HTMLElement => {
+    const lag = s.since_build;
+    if (!lag) return el('span', { class: 'muted' }, '—');
+    const tip = commitsSinceBuildTip(lag, s.latest_build, v);
+    const from = lag.basis === 'by_date' ? lag.from_sha : s.latest_build;
+    const text = `${lag.basis === 'exact' ? '' : '~'}${num(v)}`;
+    const cls = v ? '' : 'zero';
+    const content = from ? link(text, gh(entry.repo, `/compare/${encodeURIComponent(from)}...HEAD`), cls) : text;
+    return el('span', { title: tip }, content);
+  };
+
+  const latestBuildCell = (entry: DownloadRow, v: Value): HTMLElement => {
+    if (!v) return el('span', { class: 'muted' }, '—');
+    const channel = entry.build ? el('span', { class: 'build-channel', 'data-channel': entry.build.channel },
+      { stable: 'Stable', nightly: 'Nightly', prerelease: 'Pre' }[entry.build.channel]) : null;
+    return el('span', {}, link(String(v), gh(entry.repo, `/releases/tag/${encodeURIComponent(String(v))}`)), channel);
+  };
+
+  function statsCell(entry: DownloadRow, s: RepoStats, col: Column, v: Value): Node {
     switch (col.key) {
-      case 'urgency': {
-        const a = Math.min(1, Number(v) / 350) * 0.45;
-        return el('span', { class: 'urgency', style: `background: rgb(var(--hot-rgb) / ${a.toFixed(2)})` }, String(Math.round(Number(v))));
-      }
-      case 'downloads_total':
-        if (v === null) return el('span', { class: 'muted', title: 'Only known for All time: choose it in the dropdown above' }, '—');
-        return document.createTextNode(num(v));
+      case 'urgency': return urgencyCell(v);
+      case 'downloads_total': return downloadsTotalCell(v);
       case 'critical_issues': return el('span', { class: v ? 'crit' : 'zero' }, num(v));
       case 'open_prs': return link(num(v), gh(entry.repo, '/pulls'));
       case 'open_issues': return link(num(v), gh(entry.repo, '/issues'));
-      case 'recent_commits': case 'recent_prs': case 'recent_merged': case 'recent_issues': case 'recent_people':
-        if (v === null) {
-          const why = state.window === 'release' && !s.latest_build ? 'No release yet' : 'Not fetched yet for this window';
-          return el('span', { class: 'muted', title: why }, '—');
-        }
-        return el('span', {
-          class: v ? 'active' : 'zero',
-          title: state.window === 'release' ? `Since ${s.latest_build}, published ${localTime(s.latest_build_at)} (${ago(s.latest_build_at)} ago)` : null,
-        }, num(v));
-      case 'commits_since_build': {
-        const lag = s.since_build;
-        if (!lag) return el('span', { class: 'muted' }, '—');
-        const short = (sha: string | null) => sha?.slice(0, 7);
-        const tip = {
-          exact: `${num(v)} commits on main since ${s.latest_build} (${short(lag.from_sha)})`,
-          branched: `${s.latest_build}’s commit isn’t on main: ~${num(v)} commits on main since the two split`,
-          by_date: `${s.latest_build}’s commit shares no history with main: ~${num(v)} commits on main are newer than it`
-            + (lag.from_sha ? `, counted from ${short(lag.from_sha)}` : ''),
-        }[lag.basis];
-        const from = lag.basis === 'by_date' ? lag.from_sha : s.latest_build;
-        const text = `${lag.basis === 'exact' ? '' : '~'}${num(v)}`;
-        return el('span', { title: tip }, from ? link(text, gh(entry.repo, `/compare/${encodeURIComponent(from)}...HEAD`), v ? '' : 'zero') : text);
-      }
-      case 'pr_backlog':
-        if (v === null) return el('span', { class: 'muted' }, '—');
-        return el('span', {
-          class: v ? '' : 'zero',
-          title: `${num(s.open_prs)} open PRs, ${num(s.since_build?.commits ?? 0)} unreleased commits`,
-        }, formatRatio(Number(v)));
-      case 'latest_build_rate':
-        if (v === null) return el('span', { class: 'muted' }, '—');
-        return el('span', {
-          class: v ? '' : 'zero',
-          title: `${num(entry.build?.downloads ?? s.latest_build_downloads)} downloads of ${entry.build?.tag ?? s.latest_build}, out ${ago(entry.build ? entry.build.published_at : s.latest_build_at, Date.parse(String(entry.fetched_at)))} when counted`,
-        }, formatRate(Number(v)));
-      case 'latest_build':
-        if (!v) return el('span', { class: 'muted' }, '—');
-        return el('span', {}, link(String(v), gh(entry.repo, `/releases/tag/${encodeURIComponent(v)}`)),
-          entry.build ? el('span', { class: 'build-channel', 'data-channel': entry.build.channel },
-            { stable: 'Stable', nightly: 'Nightly', prerelease: 'Pre' }[entry.build.channel]) : null);
+      case 'recent_commits':
+      case 'recent_prs':
+      case 'recent_merged':
+      case 'recent_issues':
+      case 'recent_people':
+        return recentCell(s, v, state.window);
+      case 'commits_since_build': return commitsSinceBuildCell(entry, s, v);
+      case 'pr_backlog': return prBacklogCell(s, v);
+      case 'latest_build_rate': return latestBuildRateCell(entry, s, v);
+      case 'latest_build': return latestBuildCell(entry, v);
     }
-    if (col.kind === 'date') {
-      if (!v) return el('span', { class: 'muted' }, '—');
-      const old = col.key === 'oldest_open_pr_at' && Date.now() - Date.parse(String(v)) > 14 * DAY;
-      return el('span', { title: localTime(String(v)), class: old ? 'old' : '' }, ago(String(v)));
-    }
+    if (col.kind === 'date') return dateCell(col, v);
     return document.createTextNode(num(v));
+  }
+
+  /** Cell content for a column. */
+  function cell(entry: DownloadRow, col: Column): Node {
+    const v = value(entry, col.key, state.window);
+    if (col.key === 'name') return nameCell(entry, v);
+    if (col.key === 'fetched') return fetchedCell(entry, v);
+    if (col.key === 'category') return v ? el('span', { class: 'category' }, String(v)) : el('span', { class: 'muted' }, '—');
+    const s = entry.stats;
+    if (!s) return entry.inaccessible ? document.createTextNode('') : el('span', { class: 'muted' }, '—');
+    return statsCell(entry, s, col, v);
   }
 
   /** The tiny button that refetches just this row. */
@@ -227,10 +324,6 @@ export function start(api: Api, prRoute?: Route): () => void {
     }, WINDOWS.map((w) => el('option', { value: w.id }, w.label)));
   }
 
-  function groupStart(i: number): string {
-    return i > 0 && COLUMNS[i - 1]!.group !== COLUMNS[i]!.group ? 'group-start' : '';
-  }
-
   /** The repos the toggles beside the tabs leave showing. */
   const shownRepos = (snap: Snapshot): RepoEntry[] =>
     snap.repos.filter((r) => !isRepoHidden(r.repo, r.category, state.hiddenKinds));
@@ -263,10 +356,8 @@ export function start(api: Api, prRoute?: Route): () => void {
     const t = totals(repos, state.window);
     t.latest_build_downloads = builds.reduce((sum, row) => sum + Number(value(row, 'latest_build_downloads') ?? 0), 0);
     $('repo-count').textContent = String(repos.length);
-    const noTotal = (c: Column): boolean => (c.kind !== 'num' && c.kind !== 'ratio') || (c.allTimeOnly === true && state.window !== ALL_TIME);
-    const total = (c: Column): string => (noTotal(c) ? '' : c.kind === 'ratio' ? formatRatio(t[c.key] ?? 0) : num(Math.round(t[c.key] ?? 0)));
     $('tfoot').replaceChildren(el('tr', {}, COLUMNS.map((c, i) =>
-      el('td', { class: groupStart(i) }, i === 0 ? `${repos.length} repos` : total(c)))));
+      el('td', { class: groupStart(i) }, footCellText(c, i, repos.length, t, state.window)))));
   }
 
   // ───────────────────────────── row dragging ─────────────────────────────
@@ -338,18 +429,9 @@ export function start(api: Api, prRoute?: Route): () => void {
 
   function renderStatus(snap: Snapshot): void {
     const { oldest, stale } = freshness(snap);
-    const pill = $('fresh-pill');
-    if (snap.refreshing) { pill.className = 'pill refreshing'; pill.textContent = 'REFRESHING'; }
-    else if (stale) { pill.className = 'pill stale'; pill.textContent = 'STALE'; }
-    else { pill.className = 'pill fresh'; pill.textContent = 'FRESH'; }
+    updateFreshPill(snap, stale);
     const last = snap.last_full_refresh_at ? Date.parse(snap.last_full_refresh_at) : null;
-    let text: string;
-    if (oldest === null) text = last ? `Partial data · last full refresh ${clock(last)}` : 'No data yet';
-    else {
-      text = `Data as of ${clock(oldest)} (${ago(new Date(oldest).toISOString())} ago)`;
-      if (last && Math.abs(last - oldest) > 60e3) text += ` · last full refresh ${clock(last)}`;
-    }
-    $('refreshed').textContent = text;
+    $('refreshed').textContent = formatRefreshedText(oldest, last);
     $('refreshed').title = [
       `Oldest data on screen: ${oldest ? localTime(new Date(oldest).toISOString()) : '—'}`,
       `Last full refresh: ${localTime(snap.last_full_refresh_at) || '—'}`,
@@ -357,19 +439,13 @@ export function start(api: Api, prRoute?: Route): () => void {
     ].join('\n');
     $('refresh').classList.toggle('spinning', !!snap.refreshing && state.view !== 'prs');
 
-    const failing = snap.repos.filter((r) => r.error);
     // A snapshot-wide problem (a broken config, a rate limit) matters on every tab.
-    const failures = failing.map((r) => `${shortName(r.repo)} (${r.error})`).join('; ');
-    const noun = failing.length > 1 ? 'repos' : 'repo';
-    const msgs = [
-      snap.error,
-      state.view !== 'prs' && failing.length ? `${failing.length} ${noun} failed last poll: ${failures}` : null,
-    ].filter(Boolean);
+    const repoFailures = state.view === 'prs' ? null : failedSummary(snap.repos.filter((r) => r.error));
+    const msgs = [snap.error, repoFailures].filter(Boolean);
     $('banner').hidden = !msgs.length;
     $('banner').textContent = msgs.join(' — ');
 
-    $('next').textContent = snap.refreshing ? 'Fetching from GitHub…'
-      : snap.next_refresh_at ? `Next fetch ${clock(Date.parse(snap.next_refresh_at))} · each repo every ${Math.round(snap.poll_secs / 60)} min` : '';
+    $('next').textContent = nextFetchText(snap);
     $('budget').textContent = snap.rate_limit_remaining != null ? `GitHub budget ${num(snap.rate_limit_remaining)}` : '';
     const token = tokenStatus(snap.token);
     $('token').textContent = token.text;

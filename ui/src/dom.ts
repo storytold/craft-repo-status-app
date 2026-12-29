@@ -24,18 +24,40 @@ export function save(k: string, v: unknown): void {
 export type Child = Node | string | number | null | undefined | false;
 type Props = Record<string, unknown>;
 
+function setAttr(n: HTMLElement, k: string, v: string | number | boolean): void {
+  if (k === 'class') n.className = String(v);
+  else n.setAttribute(k, String(v));
+}
+
+function setProp(n: HTMLElement, k: string, v: unknown): void {
+  if (v === undefined || v === null || v === false) return;
+  if (k === 'dataset' && typeof v === 'object') {
+    Object.assign(n.dataset, v);
+    return;
+  }
+  // HTML normalizes attribute names, so never turn an event prop into an attribute.
+  const htmlKey = k.toLowerCase();
+  if (htmlKey.startsWith('on')) {
+    if (typeof v === 'function') n.addEventListener(htmlKey.slice(2), v as EventListener);
+    return;
+  }
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+    setAttr(n, k, v);
+  }
+}
+
+function appendKids(n: HTMLElement, kids: (Child | Child[])[]): void {
+  for (const kid of kids.flat()) {
+    if (kid !== null && kid !== undefined && kid !== false) {
+      n.append(typeof kid === 'number' ? String(kid) : kid);
+    }
+  }
+}
+
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = {}, ...kids: (Child | Child[])[]): HTMLElementTagNameMap[K] {
   const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v === undefined || v === null || v === false) continue;
-    if (k === 'class') n.className = String(v);
-    else if (k === 'dataset') Object.assign(n.dataset, v);
-    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v as EventListener);
-    else n.setAttribute(k, String(v));
-  }
-  for (const kid of kids.flat()) {
-    if (kid !== null && kid !== undefined && kid !== false) n.append(typeof kid === 'number' ? String(kid) : kid);
-  }
+  for (const [k, v] of Object.entries(props)) setProp(n, k, v);
+  appendKids(n, kids);
   return n;
 }
 
