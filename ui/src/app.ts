@@ -481,7 +481,7 @@ export function start(api: Api, prRoute?: Route): () => void {
   const clockTimer = setInterval(render, 15_000);
 
   renderTabs();
-  (async () => {
+  void (async () => {
     try {
       applyMeta(await api.invoke<Meta>('get_meta'));
       state.snap = await api.invoke<Snapshot>('get_snapshot');
@@ -490,7 +490,7 @@ export function start(api: Api, prRoute?: Route): () => void {
       console.error(e);
     } finally {
       // Not requestAnimationFrame: WebKit never fires it while the window is hidden.
-      api.invoke('window_ready');
+      void api.invoke('window_ready');
     }
   })();
 
