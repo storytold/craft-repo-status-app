@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  sortEntries, manualOrder, orderedEntries, nextSort, dropIndex, MANUAL, versionKey, freshness, isStale, ago, compact, formatRate, buildRate, tokenStatus, prBacklog, formatRatio,
+  downloadRows, sortEntries, manualOrder, orderedEntries, nextSort, dropIndex, MANUAL, versionKey, freshness, isStale, ago, compact, formatRate, buildRate, tokenStatus, prBacklog, formatRatio,
   totals, isRefreshing, isThirdParty, isRepoHidden, toggleKind, reorderVisible, defaultDir, value, windowById, WINDOWS, COLUMNS, COLUMN,
 } from './model.ts';
 import type { Activity, RepoEntry, RepoStats, UrgentIssue } from './model.ts';
@@ -309,4 +309,14 @@ test('toggling a kind flips it', () => {
 test('dragging among visible rows leaves hidden repos in their places', () => {
   assert.deepEqual(reorderVisible(['a', 'H1', 'b', 'c', 'H2'], ['c', 'a', 'b']), ['c', 'H1', 'a', 'b', 'H2']);
   assert.deepEqual(reorderVisible(['a', 'b'], ['b', 'a']), ['b', 'a']);
+});
+
+test('old snapshots show the known build only in matching modes', () => {
+  const cached = entry('app', { latest_build: 'v2-nightly.1', latest_build_prerelease: true });
+  assert.deepEqual(downloadRows(cached, 'stable'), []);
+  assert.equal(downloadRows(cached, 'latest')[0]?.build?.tag, 'v2-nightly.1');
+  assert.equal(downloadRows(cached, 'all')[0]?.build?.channel, 'nightly');
+  const pending = entry('pending', null);
+  assert.deepEqual(downloadRows(pending, 'all'), [pending]);
+  assert.deepEqual(downloadRows(pending, 'nightly'), []);
 });

@@ -25,8 +25,41 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildChannel {
+    Stable,
+    Nightly,
+    Prerelease,
+}
+
+impl Release {
+    fn channel(&self) -> BuildChannel {
+        if self
+            .tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part.eq_ignore_ascii_case("nightly"))
+        {
+            BuildChannel::Nightly
+        } else if self.prerelease {
+            BuildChannel::Prerelease
+        } else {
+            BuildChannel::Stable
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublishedBuild {
+    pub tag: String,
+    pub channel: BuildChannel,
+    pub published_at: Option<DateTime<Utc>>,
+    pub downloads: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReleaseSummary {
+    pub channel_builds: Vec<PublishedBuild>,
     pub latest_tag: Option<String>,
     pub latest_at: Option<DateTime<Utc>>,
     pub latest_prerelease: bool,
@@ -95,18 +128,40 @@ fn downloads(r: &Release) -> u64 {
 /// Latest = newest published, non-draft release (prereleases count: they are
 /// builds too). Drafts are invisible to users and are ignored entirely.
 pub fn summarize_releases(releases: &[Release]) -> ReleaseSummary {
-    let published: Vec<&Release> = releases.iter().filter(|r| !r.draft).collect();
-    let latest = published
-        .iter()
-        .max_by_key(|r| r.published_at.or(r.created_at));
+    let published = releases.iter().filter(|r| !r.draft);
+    let published_at = |r: &&Release| r.published_at.or(r.created_at);
+    let latest = published.clone().max_by_key(published_at);
+    let mut channel_builds = Vec::new();
+    for channel in [BuildChannel::Stable, BuildChannel::Nightly] {
+        if let Some(build) = published
+            .clone()
+            .filter(|r| r.channel() == channel)
+            .max_by_key(published_at)
+        {
+            channel_builds.push(build);
+        }
+    }
+    // Keep Latest available even when the newest tag is a beta or release candidate.
+    if let Some(build) = latest.filter(|r| r.channel() == BuildChannel::Prerelease) {
+        channel_builds.push(build);
+    }
     ReleaseSummary {
+        channel_builds: channel_builds
+            .into_iter()
+            .map(|r| PublishedBuild {
+                tag: r.tag.clone(),
+                channel: r.channel(),
+                published_at: r.published_at.or(r.created_at),
+                downloads: downloads(r),
+            })
+            .collect(),
         latest_tag: latest.map(|r| r.tag.clone()),
         latest_at: latest.and_then(|r| r.published_at.or(r.created_at)),
         latest_prerelease: latest.is_some_and(|r| r.prerelease),
         latest_sha: latest.and_then(|r| r.commit_sha.clone()),
         latest_commit_at: latest.and_then(|r| r.commit_at),
-        latest_downloads: latest.map_or(0, |r| downloads(r)),
-        total_downloads: published.iter().map(|r| downloads(r)).sum(),
+        latest_downloads: latest.map_or(0, downloads),
+        total_downloads: published.map(downloads).sum(),
     }
 }
 
@@ -167,6 +222,43 @@ mod tests {
         assert_eq!(s.total_downloads, 115);
         assert_eq!(s.latest_sha.as_deref(), Some("v0.5.0-sha"));
         assert!(!s.latest_prerelease);
+    }
+
+    #[test]
+    fn channels_keep_the_newest_published_tag_and_its_own_downloads() {
+        let nightly = "v0.20.0-nightly.20261217.49947055937.1.g92476e1c4eb0";
+        let mut builds = vec![
+            rel(nightly, false, 5, &[("app.dmg", 1000), ("app.sig", 800)]),
+            rel("v0.19.0", false, 3, &[("app.dmg", 8000)]),
+            rel("v0.18.0", false, 1, &[("app.dmg", 9000)]),
+            rel("NIGHTLY", false, 2, &[("app.msi", 40)]),
+            rel("v0.20.0", true, 7, &[("app.dmg", 10)]),
+        ];
+        builds[0].prerelease = true;
+        let s = summarize_releases(&builds);
+        assert_eq!(s.latest_tag.as_deref(), Some(nightly));
+        let rows: Vec<_> = s
+            .channel_builds
+            .iter()
+            .map(|b| (b.channel, b.tag.as_str(), b.downloads))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (BuildChannel::Stable, "v0.19.0", 8000),
+                (BuildChannel::Nightly, nightly, 1000)
+            ]
+        );
+        assert_eq!(s.total_downloads, 18040);
+        builds.push(rel("v0.20.0-rc.1", false, 6, &[]));
+        assert_eq!(
+            summarize_releases(&builds)
+                .channel_builds
+                .last()
+                .unwrap()
+                .channel,
+            BuildChannel::Prerelease
+        );
     }
 
     #[test]

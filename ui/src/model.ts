@@ -5,8 +5,6 @@
 // What the Rust poller sends: mirrors crates/craft-core/src/model.rs.
 // Timestamps are RFC 3339 strings.
 
-export type Time = string;
-
 export interface Activity {
   commits: number;
   prs_opened: number;
@@ -25,8 +23,8 @@ export interface UrgentIssue {
   number: number;
   title: string;
   url: string;
-  created_at: Time | null;
-  updated_at: Time | null;
+  created_at: string | null;
+  updated_at: string | null;
   comments: number;
   reactions: number;
   labels: string[];
@@ -35,16 +33,26 @@ export interface UrgentIssue {
   reasons: string[];
 }
 
+export interface PublishedBuild {
+  tag: string;
+  channel: 'stable' | 'nightly' | 'prerelease';
+  published_at: string | null;
+  downloads: number;
+}
+
+export type BuildMode = 'all' | 'stable' | 'nightly' | 'latest';
+
 export interface RepoStats {
+  channel_builds?: PublishedBuild[] | null;
   open_prs: number;
   open_issues: number;
-  last_commit_at: Time | null;
-  last_issue_at: Time | null;
-  oldest_open_pr_at: Time | null;
-  newest_pr_at: Time | null;
+  last_commit_at: string | null;
+  last_issue_at: string | null;
+  oldest_open_pr_at: string | null;
+  newest_pr_at: string | null;
   recent: Record<string, Activity>;
   latest_build: string | null;
-  latest_build_at: Time | null;
+  latest_build_at: string | null;
   latest_build_prerelease: boolean;
   latest_build_sha: string | null;
   since_build: BuildLag | null;
@@ -72,19 +80,37 @@ export interface RepoEntry {
   repo: string;
   category?: RepoCategory;
   stats: RepoStats | null;
-  fetched_at: Time | null;
-  last_attempt_at?: Time | null;
+  fetched_at: string | null;
+  last_attempt_at?: string | null;
   error?: string | null;
   inaccessible?: boolean;
   icon?: string | null;
   icon_oid?: string | null;
 }
 
+/** Per-row build selection. Pipeline and activity still use the repository snapshot. */
+export interface DownloadRow extends RepoEntry {
+  build?: PublishedBuild;
+}
+
+export function downloadRows(entry: RepoEntry, mode: BuildMode): DownloadRow[] {
+  const s = entry.stats;
+  let builds = s?.channel_builds;
+  if (!builds && s?.latest_build) {
+    const nightly = s.latest_build.split(/[^a-z0-9]+/i).some(part => part.toLowerCase() === 'nightly');
+    builds = [{ tag: s.latest_build, published_at: s.latest_build_at, downloads: s.latest_build_downloads,
+      channel: nightly ? 'nightly' : s.latest_build_prerelease ? 'prerelease' : 'stable' }];
+  }
+  if (!builds?.length) return mode === 'all' || mode === 'latest' ? [entry] : [];
+  return builds.filter(b => mode === 'all' || (mode === 'latest' ? b.tag === s?.latest_build : b.channel === mode))
+    .map(build => ({ ...entry, build }));
+}
+
 export interface Snapshot {
   repos: RepoEntry[];
-  last_full_refresh_at: Time | null;
+  last_full_refresh_at: string | null;
   refreshing: boolean;
-  next_refresh_at: Time | null;
+  next_refresh_at: string | null;
   poll_secs: number;
   stale_after_secs: number;
   rate_limit_remaining: number | null;
@@ -190,11 +216,13 @@ export const RECENT = 'recent';
  * counted them (not to now, which would sag the rate between polls). `null`
  * without a build, or when the clocks leave it no time to measure.
  */
-export function buildRate(entry: RepoEntry): number | null {
+export function buildRate(entry: DownloadRow): number | null {
   const s = entry.stats;
-  if (!s?.latest_build_at || !entry.fetched_at || typeof s.latest_build_downloads !== 'number') return null;
-  const secs = (Date.parse(entry.fetched_at) - Date.parse(s.latest_build_at)) / 1000;
-  return secs > 0 ? s.latest_build_downloads / secs : null;
+  const at = entry.build ? entry.build.published_at : s?.latest_build_at;
+  const downloads = entry.build?.downloads ?? s?.latest_build_downloads;
+  if (!at || !entry.fetched_at || typeof downloads !== 'number') return null;
+  const secs = (Date.parse(entry.fetched_at) - Date.parse(at)) / 1000;
+  return secs > 0 ? downloads / secs : null;
 }
 
 /** Commits on main since the latest build, or `null` when that isn't known. */
@@ -228,10 +256,10 @@ export const COLUMNS: readonly Column[] = [
   { key: 'name', label: 'Repo', kind: 'text', group: '', get: (e) => e.repo.split('/').pop() ?? e.repo },
   { key: 'fetched', label: 'Fetched', kind: 'age', group: '', title: 'Time since this repo’s data was last fetched in full (failed polls keep the older time)', get: (e) => e.fetched_at ?? null },
   { key: 'category', label: 'Type', kind: 'text', group: '', title: 'What the repo is: app, library, assets, CI or tooling', get: (e) => CATEGORY_LABEL[e.category ?? 'other'] },
-  { key: 'latest_build', label: 'Build', kind: 'version', group: 'Downloads', title: 'Most recent published release' },
-  { key: 'latest_build_at', label: 'Built', kind: 'date', group: 'Downloads', title: 'When the most recent release was published' },
-  { key: 'latest_build_rate', label: 'Build DL Rate', kind: 'rate', group: 'Downloads', title: 'Build DLs divided by how long the most recent release had been out when they were counted', get: buildRate },
-  { key: 'latest_build_downloads', label: 'Build DLs', kind: 'num', group: 'Downloads', title: 'Downloads of the most recent release, all OSes and package types (checksums and update deltas excluded)' },
+  { key: 'latest_build', label: 'Build', kind: 'version', group: 'Downloads', title: 'Published build shown in this row' },
+  { key: 'latest_build_at', label: 'Built', kind: 'date', group: 'Downloads', title: 'When this build was published' },
+  { key: 'latest_build_rate', label: 'Build DL Rate', kind: 'rate', group: 'Downloads', title: 'Build DLs divided by how long this build had been out when they were counted', get: buildRate },
+  { key: 'latest_build_downloads', label: 'Build DLs', kind: 'num', group: 'Downloads', title: 'Downloads of this build, all OSes and package types (checksums and update deltas excluded)' },
   { key: 'commits_since_build', label: 'Unreleased', kind: 'num', group: PIPELINE, title: 'Commits on main since the most recent release (~ means estimated: the release’s commit isn’t on main)', get: unreleased },
   { key: 'pr_backlog', label: 'PR Backlog', kind: 'ratio', group: PIPELINE, title: 'Open PRs per unreleased commit: high means work is piling up in PRs instead of reaching a release (with nothing unreleased, the open PR count)', get: backlog },
   { key: 'urgency', label: 'Urgency', kind: 'num', group: 'Fix first', title: 'Sum of the top five open-issue urgency scores' },
@@ -256,7 +284,12 @@ export const COLUMN: Readonly<Record<string, Column>> = Object.fromEntries(COLUM
  * The value a column shows for an entry; `null` when there is no data
  * (including a cache written before that window existed).
  */
-export function value(entry: RepoEntry, key: string, window: string = DEFAULT_WINDOW): Value {
+export function value(entry: DownloadRow, key: string, window: string = DEFAULT_WINDOW): Value {
+  if (entry.build) {
+    if (key === 'latest_build') return entry.build.tag;
+    if (key === 'latest_build_at') return entry.build.published_at;
+    if (key === 'latest_build_downloads') return entry.build.downloads;
+  }
   const col = COLUMN[key];
   if (col?.allTimeOnly && window !== ALL_TIME) return null;
   if (col?.get) return col.get(entry);
@@ -272,9 +305,11 @@ export type Dir = 'asc' | 'desc';
 /** The table's order: by a column, or `MANUAL` (the rows as last dragged). */
 export type Sort = { key: string; dir?: Dir };
 
+const VERSION_REGEX = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([A-Za-z]*)\.?(\d+)?)?/;
+
 /** `v0.10.2-rc.1` → [0, 10, 2, -1, 1] so pre-releases sort below the release. */
 export function versionKey(tag: string): number[] {
-  const m = String(tag).replace(/^v/i, '').match(/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([A-Za-z]*)\.?(\d+)?)?/);
+  const m = VERSION_REGEX.exec(String(tag).replace(/^v/i, ''));
   if (!m) return [-1];
   return [+m[1]!, +(m[2] ?? 0), +(m[3] ?? 0), m[4] !== undefined ? -1 : 0, +(m[5] ?? 0)];
 }
@@ -440,7 +475,7 @@ export function tokenStatus(token: TokenStatus | null | undefined): { text: stri
 // ───────────────────────────── formatting ─────────────────────────────
 
 /** "now", "45s", "12m", "3h", "5d", "2y" — compact for table cells. */
-export function ago(iso: Time | null | undefined, now: number = Date.now()): string {
+export function ago(iso: string | null | undefined, now: number = Date.now()): string {
   if (!iso) return '';
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
   if (s < 10) return 'now';
