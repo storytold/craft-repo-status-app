@@ -152,10 +152,42 @@ fn refresh_repo(app: AppHandle, state: State<AppState>, repo: String) {
 /// Only GitHub links leave the app, and they go to the default browser.
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/") {
+    if !is_github_link(&url) {
         return Err(format!("refusing to open {url:?}"));
     }
     open_external(&url)
+}
+
+/// A `https://github.com/` link made only of characters RFC 3986 allows, every `%` starting a
+/// percent-encoded byte and at most one `#`. A link with a quote, backslash, `|`, `^`, `<`, `>`,
+/// brace, bracket, whitespace, control or non-ASCII character is refused rather than handed to
+/// the system opener (on Windows the opener is a command shell for such characters).
+fn is_github_link(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else { return false };
+    let bytes = rest.as_bytes();
+    let mut fragments = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit) && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit)) {
+                    return false;
+                }
+                i += 2;
+            }
+            b'#' => {
+                fragments += 1;
+                if fragments > 1 {
+                    return false;
+                }
+            }
+            b if b.is_ascii_alphanumeric() => {}
+            b'-' | b'.' | b'_' | b'~' | b'/' | b'?' | b':' | b'@' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+' | b',' | b';' | b'=' => {}
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
 }
 
 #[tauri::command]
@@ -579,8 +611,9 @@ fn open_external(target: &str) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(target);
+        // Not `cmd /C start`: cmd.exe would read `&`, `|`, `^` and `%VAR%` in the target as commands.
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(target);
         c
     };
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1085,6 +1118,34 @@ mod tests {
         assert!(open_url("https://evil.example/x".into()).is_err());
         assert!(open_url("file:///etc/passwd".into()).is_err());
         assert!(open_url("https://github.com.evil.example/x".into()).is_err());
+    }
+
+    #[test]
+    fn opens_only_well_formed_github_links() {
+        for ok in ["https://github.com/o/r", "https://github.com/o/r/pull/3/files?w=1&x=2#diff-a%20b", "https://github.com/o/r/runs/1?check_suite_focus=true"] {
+            assert!(is_github_link(ok), "{ok}");
+        }
+        for bad in [
+            "http://github.com/o/r",
+            "https://github.com/o/r\"&calc",
+            "https://github.com/o|calc",
+            "https://github.com/o^x",
+            "https://github.com/o<x>",
+            "https://github.com/o\"x",
+            "https://github.com/o\\x",
+            "https://github.com/o x",
+            "https://github.com/o\nx",
+            "https://github.com/o/%",
+            "https://github.com/o/%4",
+            "https://github.com/o/%ZZ",
+            "https://github.com/o/[x]",
+            "https://github.com/o/{x}",
+            "https://github.com/o/\u{e9}",
+            "https://github.com/o#a#b",
+        ] {
+            assert!(!is_github_link(bad), "{bad:?}");
+            assert!(open_url(bad.into()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
