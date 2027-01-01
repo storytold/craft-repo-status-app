@@ -170,10 +170,11 @@ function refreshIcon(): SVGSVGElement {
  * its clocks. `prRoute` opens the PR tab at that view.
  */
 export function start(api: Api, prRoute?: Route): () => void {
+  const hasPrData = !document.querySelector('[data-view="prs"]:disabled');
   const state: State = {
     snap: null,
     meta: {},
-    view: prRoute ? 'prs' : asView(new URLSearchParams(location.search).get('view') ?? load<string>('view', 'repos')),
+    view: !hasPrData ? 'repos' : prRoute ? 'prs' : asView(new URLSearchParams(location.search).get('view') ?? load<string>('view', 'repos')),
     buildMode: load<BuildMode>('buildMode', 'all'),
     sort: load<Sort>('sort', { key: 'urgency', dir: 'desc' }),
     order: load<string[]>('order', []),
@@ -340,10 +341,10 @@ export function start(api: Api, prRoute?: Route): () => void {
       return el('tr', {
         class: classes(stale && 'stale', e.error && 'error'),
         dataset: { repo: e.repo },
-        title: 'Click for this repo’s PRs and issues · drag to reorder',
+        title: hasPrData ? 'Click for this repo’s PRs and issues · drag to reorder' : 'Drag to reorder',
         onpointerdown: startRowDrag,
         onclick: () => {
-          if (justDragged) return;
+          if (!prs || justDragged) return;
           prs.openRepo(e.repo);
           setView('prs');
         },
@@ -471,12 +472,13 @@ export function start(api: Api, prRoute?: Route): () => void {
     $('prs-view').hidden = !onPrs;
     for (const id of ['pr-nav', 'crumbs', 'pr-pill', 'pr-foot']) $(id).hidden = !onPrs;
     for (const id of ['fresh-pill', 'refreshed', 'status-foot', 'build-filter']) $(id).hidden = onPrs;
-    prs.setActive(onPrs);
+    prs?.setActive(onPrs);
   }
 
   function setView(v: View): void {
+    if (!prs && v === 'prs') return;
     // Choosing the PR tab again goes back to its top, as a second Esc would.
-    if (v === 'prs' && state.view === 'prs') prs.home();
+    if (v === 'prs' && state.view === 'prs') prs?.home();
     state.view = v;
     save('view', v);
     renderTabs();
@@ -489,15 +491,15 @@ export function start(api: Api, prRoute?: Route): () => void {
     $('pin').setAttribute('aria-pressed', String(!!state.meta.always_on_top));
     const mac = navigator.platform.toLowerCase().includes('mac');
     $('shortcut').textContent = (state.meta.shortcut ?? '').replace('CmdOrCtrl', mac ? '⌘' : 'Ctrl').replace('Shift', '⇧').replaceAll('+', '');
-    prs.setHighQuality(state.meta.high_quality);
-    prs.setVerticalHeadings(state.meta.table_headings?.prs !== 'horizontal');
+    prs?.setHighQuality(state.meta.high_quality);
+    prs?.setVerticalHeadings(state.meta.table_headings?.prs !== 'horizontal');
     render();
   }
 
   // ───────────────────────────── wiring ─────────────────────────────
 
-  const prs = startPrs(api, prRoute);
-  prs.setHiddenKinds(state.hiddenKinds);
+  const prs = hasPrData ? startPrs(api, prRoute) : null;
+  prs?.setHiddenKinds(state.hiddenKinds);
 
   const buildPicker = $<HTMLSelectElement>('build-mode');
   buildPicker.value = state.buildMode;
@@ -515,7 +517,7 @@ export function start(api: Api, prRoute?: Route): () => void {
       state.hiddenKinds = toggleKind(state.hiddenKinds, k.id);
       save('hiddenKinds', state.hiddenKinds);
       renderKinds();
-      prs.setHiddenKinds(state.hiddenKinds);
+      prs?.setHiddenKinds(state.hiddenKinds);
       render();
     },
   }, k.label));
@@ -534,7 +536,7 @@ export function start(api: Api, prRoute?: Route): () => void {
     setView(asView(b.dataset.view ?? null));
   }));
   const refresh = (): void => {
-    if (state.view === 'prs') prs.refresh();
+    if (state.view === 'prs') prs?.refresh();
     else void api.invoke('refresh_now');
   };
   $('refresh').addEventListener('click', refresh);
@@ -544,7 +546,7 @@ export function start(api: Api, prRoute?: Route): () => void {
   $('resize').addEventListener('mousedown', (e) => { e.preventDefault(); api.startResize(); });
   document.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
-    if (state.view === 'prs' && prs.key(e)) e.preventDefault();
+    if (state.view === 'prs' && prs?.key(e)) e.preventDefault();
     else if (e.key === 'Escape') void api.invoke('hide_window');
     else if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); refresh(); }
     else if (mod && e.key === '1') { e.preventDefault(); setView('repos'); }
@@ -572,6 +574,6 @@ export function start(api: Api, prRoute?: Route): () => void {
 
   return () => {
     clearInterval(clockTimer);
-    prs.stop();
+    prs?.stop();
   };
 }

@@ -56,9 +56,10 @@ afterEach(async () => { await teardown?.(); teardown = null; });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 /** A fresh document with the UI started in it. */
-async function setup({ snap = snapshot(), storage = {} as Record<string, unknown>, meta = {} as Meta } = {}): Promise<Harness> {
+async function setup({ packaged = false, snap = snapshot(), storage = {} as Record<string, unknown>, meta = {} as Meta } = {}): Promise<Harness> {
   const win = new Window({ url: 'http://localhost/index.html' });
   win.document.body.innerHTML = BODY;
+  if (packaged) win.document.querySelector('[data-view="prs"]')!.setAttribute('disabled', '');
   for (const [k, v] of Object.entries(storage)) win.localStorage.setItem(k, JSON.stringify(v));
   const globals = { window: win, document: win.document, localStorage: win.localStorage, location: win.location, navigator: win.navigator };
   const saved = Object.fromEntries(Object.keys(globals).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
@@ -491,6 +492,15 @@ test('the config can turn the Downloads headings vertical, live, and it leaves t
   assert.ok(h.doc.getElementById('table')!.classList.contains('vertical-headings'));
   h.emit('craft:meta', { table_headings: { downloads: 'horizontal', prs: 'vertical' } });
   assert.equal(th('Build').classList.contains('vertical'), false);
+});
+
+test('packaged snapshot ignores saved PR view, row navigation and keyboard shortcut', async () => {
+  const h = await setup({ packaged: true, storage: { view: 'prs' } });
+  assert.equal(h.view(), 'repos');
+  h.doc.querySelector<HTMLTableRowElement>('#tbody tr')!.click();
+  h.win.document.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: '2', ctrlKey: true, bubbles: true }));
+  assert.equal(h.view(), 'repos');
+  assert.ok(!h.calls.some(({ cmd }) => cmd.startsWith('get_pr')));
 });
 
 test('the footer filters builds, preserving per-build downloads and counting each repo once', async () => {
